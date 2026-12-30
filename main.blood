@@ -1,0 +1,312 @@
+namespace bloodcat
+
+// bloodcat: a tiny bat clone written in Blood (pre-alpha 0.0.28).
+// Header + line numbers + basic syntax highlighting via the first-party
+// pkg/syntax lexer (keyword / string / comment / number / type / function
+// tones mapped to ANSI colors). Highlighting only when stdout is a TTY
+// (or --color=always); --plain is a byte-exact cat.
+
+pub struct Options {
+    numbers: bool,
+    plain: bool,
+    color: bool,
+}
+
+pub fn extension_of(path: str) -> str {
+    let bytes: [u8] = path
+    let dot: i64 = -1i64
+    let base: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 47u8 {
+            base = i + 1u64
+            dot = -1i64
+        } else if bytes[i] == 46u8 && i > base {
+            dot = i.to_i64()
+        }
+        i += 1u64
+    }
+    if dot < 0i64 { return "" }
+    path[dot.to_u64() + 1u64..path.len()].clone()
+}
+
+// Language hint for pkg/syntax: the file extension when the lexer knows
+// it, plain text for prose extensions, "generic" otherwise (common
+// keywords, quoted strings, // and # comments) -- also used for stdin.
+pub fn lang_hint(path: str) -> str {
+    let ext = extension_of(path)
+    if ext == "txt" || ext == "md" || ext == "log" { return "" }
+    if ext.len() > 0u64 && syntax.lang_from_name(ext) != .Plain {
+        return ext.clone()
+    }
+    "generic"
+}
+
+pub fn tone_color(tone: syntax.Tone) -> str {
+    if tone == .Keyword { return "\u{1b}[1;35m" }
+    if tone == .StringLit { return "\u{1b}[32m" }
+    if tone == .Comment { return "\u{1b}[90m" }
+    if tone == .Number { return "\u{1b}[33m" }
+    if tone == .Type { return "\u{1b}[36m" }
+    if tone == .Function { return "\u{1b}[34m" }
+    if tone == .Constant { return "\u{1b}[1;33m" }
+    if tone == .Property { return "\u{1b}[36m" }
+    if tone == .Addition { return "\u{1b}[32m" }
+    if tone == .Deletion { return "\u{1b}[31m" }
+    if tone == .Info { return "\u{1b}[36m" }
+    ""
+}
+
+pub fn count_lines(data: [u8]) -> u64 {
+    if data.len() == 0u64 { return 0u64 }
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < data.len() {
+        if data[i] == 10u8 { n += 1u64 }
+        i += 1u64
+    }
+    if data[data.len() - 1u64] != 10u8 { n += 1u64 }
+    n
+}
+
+pub fn digits(n: u64) -> u64 {
+    let d: u64 = 1u64
+    let v = n
+    while v >= 10u64 {
+        v = v / 10u64
+        d += 1u64
+    }
+    d
+}
+
+pub fn push_highlighted(
+    line: [u8],
+    mut lexer: syntax.Lexer,
+    mut spans: Vec<syntax.Span>,
+    mut out: std.bytes.Bytes,
+) {
+    let conv = try std.text.from_utf8_slice(line)
+    if conv is .Ok(text) {
+        let bytes: [u8] = text
+        syntax.lex_line(mut lexer, text, mut spans)
+        let pos: u64 = 0u64
+        let i: u64 = 0u64
+        while i < spans.len() {
+            let span = spans[i]
+            i += 1u64
+            let start = if span.start > bytes.len() { bytes.len() } else { span.start }
+            let end = if span.end > bytes.len() { bytes.len() } else { span.end }
+            if start > pos { out.push_bytes(bytes[pos..start]) }
+            if end > start {
+                let code = tone_color(span.tone)
+                if code.len() > 0u64 {
+                    out.push_str(code)
+                    out.push_bytes(bytes[start..end])
+                    out.push_str("\u{1b}[0m")
+                } else {
+                    out.push_bytes(bytes[start..end])
+                }
+                pos = end
+            }
+        }
+        if pos < bytes.len() { out.push_bytes(bytes[pos..bytes.len()]) }
+    } else {
+        out.push_bytes(line)
+    }
+}
+
+pub fn render(name: str, data: [u8], opts: Options, mut out: std.bytes.Bytes) {
+    if opts.plain {
+        out.push_bytes(data)
+        return
+    }
+    if opts.color { out.push_str("\u{1b}[1;36m") }
+    out.push_str("── ")
+    out.push_str(name)
+    out.push_str(" ──")
+    if opts.color { out.push_str("\u{1b}[0m") }
+    out.push_str("\n")
+    let width = digits(count_lines(data))
+    let lexer = syntax.start(lang_hint(name))
+    let spans: Vec<syntax.Span> = []
+    let line_no: u64 = 1u64
+    let start: u64 = 0u64
+    while start < data.len() {
+        let end = start
+        while end < data.len() && data[end] != 10u8 { end += 1u64 }
+        let line = data[start..end]
+        if line.len() > 0u64 && line[line.len() - 1u64] == 13u8 {
+            line = line[0..line.len() - 1u64]
+        }
+        if opts.numbers {
+            if opts.color { out.push_str("\u{1b}[90m") }
+            let pad = width - digits(line_no)
+            let p: u64 = 0u64
+            while p < pad {
+                out.push_str(" ")
+                p += 1u64
+            }
+            out.push_u64(line_no)
+            out.push_str(" │ ")
+            if opts.color { out.push_str("\u{1b}[0m") }
+        }
+        if opts.color {
+            push_highlighted(line, mut lexer, mut spans, mut out)
+        } else {
+            out.push_bytes(line)
+        }
+        out.push_str("\n")
+        start = end + 1u64
+        line_no += 1u64
+    }
+}
+
+pub fn usage() -> str {
+    "bloodcat 0.1.0 -- a tiny bat clone written in Blood\nusage: bloodcat [OPTIONS] [FILE...]\n  -n              toggle line numbers (default: on)\n      --number    line numbers on; --no-number turns them off\n  -p, --plain     plain output: no header, numbers, or highlighting\n      --color=WHEN  auto (default), always, or never\n  -h, --help      this help\n  -V, --version   version\nWith no FILE, or FILE \"-\", reads standard input. Highlighting uses the\npkg/syntax lexer, picked by file extension (generic fallback).\nExit code: 0 ok, 1 a file could not be read, 2 usage error.\n"
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let opts = Options { numbers: true, plain: false, color: false }
+        let color_mode = "auto"
+        let files: Vec<str> = []
+        let seen_dashdash = false
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let a = args[ai].clone()
+            ai += 1u64
+            if !seen_dashdash && a == "--" {
+                seen_dashdash = true
+            } else if !seen_dashdash && (a == "--help" || a == "-h") {
+                std.sys.Stdio.write_out(usage())?
+                return
+            } else if !seen_dashdash && (a == "--version" || a == "-V") {
+                std.sys.Stdio.write_out("bloodcat 0.1.0 (Blood 0.0.28)\n")?
+                return
+            } else if !seen_dashdash && (a == "--plain" || a == "-p") {
+                opts.plain = true
+            } else if !seen_dashdash && a == "-n" {
+                opts.numbers = !opts.numbers
+            } else if !seen_dashdash && a == "--number" {
+                opts.numbers = true
+            } else if !seen_dashdash && a == "--no-number" {
+                opts.numbers = false
+            } else if !seen_dashdash && a.starts_with("--color=") {
+                color_mode = a[8u64..a.len()].clone()
+                if color_mode != "auto" && color_mode != "always" && color_mode != "never" {
+                    std.sys.Stdio.eprintln("bloodcat: --color must be auto, always, or never")
+                    std.os.exit(2u8)
+                }
+            } else if !seen_dashdash && a.starts_with("-") && a.len() > 1u64 {
+                let bs: [u8] = a
+                let j: u64 = 1u64
+                while j < bs.len() {
+                    if bs[j] == 110u8 { opts.numbers = !opts.numbers }
+                    else if bs[j] == 112u8 { opts.plain = true }
+                    else if bs[j] == 104u8 {
+                        std.sys.Stdio.write_out(usage())?
+                        return
+                    } else if bs[j] == 86u8 {
+                        std.sys.Stdio.write_out("bloodcat 0.1.0 (Blood 0.0.28)\n")?
+                        return
+                    } else {
+                        std.sys.Stdio.eprintln("bloodcat: unknown flag ${a}")
+                        std.os.exit(2u8)
+                    }
+                    j += 1u64
+                }
+            } else {
+                files.push(a.clone())
+            }
+        }
+        let mode = std.sys.ColorMode.parse("auto") ?? .Auto
+        opts.color = color_mode == "always"
+            || (color_mode == "auto" && std.sys.ColorMode.is_enabled(mode, 1i32))
+        if opts.plain { opts.color = false }
+        let out = std.bytes.Bytes.new()
+        let failed = false
+        let printed = false
+        if files.len() == 0u64 { files.push("-") }
+        let fi: u64 = 0u64
+        while fi < files.len() {
+            let path = files[fi].clone()
+            fi += 1u64
+            if path == "-" {
+                if printed && !opts.plain { out.push_str("\n") }
+                printed = true
+                let data = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+                render("<stdin>", data.view_of(), opts, mut out)
+            } else {
+                let data = try std.sys.Fs.read(path)
+                if data is .Ok(bytes) {
+                    if printed && !opts.plain { out.push_str("\n") }
+                    printed = true
+                    render(path, bytes, opts, mut out)
+                } else {
+                    std.sys.Stdio.eprintln("bloodcat: cannot read ${path}")
+                    failed = true
+                }
+            }
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+        if failed { std.os.exit(1u8) }
+    }
+}
+
+priv fn rendered(name: str, data: [u8], opts: Options) -> str {
+    let out = std.bytes.Bytes.new()
+    render(name, data, opts, mut out)
+    let conv = try std.text.from_utf8_slice(out.view_of())
+    conv.ok() ?? ""
+}
+
+test "extension and language hint" {
+    assert extension_of("src/main.rs") == "rs"
+    assert extension_of("a/b.c/d") == ""
+    assert extension_of(".gitignore") == ""
+    assert lang_hint("src/main.rs") == "rs"
+    assert lang_hint("app.py") == "py"
+    assert lang_hint("README.md") == ""
+    assert lang_hint("mystery.zzz") == "generic"
+    assert lang_hint("<stdin>") == "generic"
+}
+
+test "header and line numbers" {
+    let opts = Options { numbers: true, plain: false, color: false }
+    let s = rendered("x.txt", b"one\ntwo\n", opts)
+    assert s == "── x.txt ──\n1 │ one\n2 │ two\n"
+    let off = Options { numbers: false, plain: false, color: false }
+    assert rendered("x.txt", b"one\n", off) == "── x.txt ──\none\n"
+}
+
+test "number gutter pads to file width" {
+    let opts = Options { numbers: true, plain: false, color: false }
+    let s = rendered("x.txt", b"a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n", opts)
+    assert s.contains(" 1 │ a\n")
+    assert s.contains("10 │ j\n")
+}
+
+test "plain is byte-exact" {
+    let opts = Options { numbers: true, plain: true, color: true }
+    assert rendered("x.rs", b"fn main() {}", opts) == "fn main() {}"
+}
+
+test "highlighting colors keyword string comment" {
+    let opts = Options { numbers: true, plain: false, color: true }
+    let s = rendered("x.rs", b"fn main() { let s = \"hi\"; } // note\n", opts)
+    assert s.contains("\u{1b}[1;35mfn\u{1b}[0m")
+    assert s.contains("\u{1b}[32m\"hi\"\u{1b}[0m")
+    assert s.contains("\u{1b}[90m// note\u{1b}[0m")
+    assert tone_color(.Plain) == ""
+    assert tone_color(.Keyword) != tone_color(.StringLit)
+}
+
+test "no trailing newline still renders last line" {
+    let opts = Options { numbers: true, plain: false, color: false }
+    assert rendered("x.txt", b"one\ntwo", opts) == "── x.txt ──\n1 │ one\n2 │ two\n"
+    assert count_lines(b"") == 0u64
+    assert count_lines(b"a\n") == 1u64
+    assert count_lines(b"a\nb") == 2u64
+}

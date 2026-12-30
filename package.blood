@@ -1,0 +1,7 @@
+Package {
+    name: "bloodcat"
+    version: "0.1.0"
+    entry: "bloodcat.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "syntax", source: .Blood }]
+}
